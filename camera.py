@@ -40,7 +40,7 @@ try :
     from PyQt6.QtWidgets import QComboBox,QSlider,QLabel,QSpinBox,QToolButton,QMenu,QInputDialog,QDockWidget,QProgressBar
     from PyQt6 import QtCore
     from PyQt6.QtGui import QIcon
-    from PyQt6.QtCore import Qt,QTimer
+    from PyQt6.QtCore import Qt
     from PyQt6 import QtGui 
     from PyQt6.QtCore import pyqtSlot
 except ImportError:
@@ -51,14 +51,18 @@ import pathlib,os
 import qdarkstyle
 import __init__
 
+
 __version__ = __init__.__version__
 __author__ = __init__.__author__
 
 
 class CAMERA(QWidget):
-    
+
+    softTrigDefined = {"basler": False, "imgSource": False, 
+                       "allied": True, "pixelink": False, "ids": False, 
+                       "dummy": False, "": False} 
     updateBar_signal = QtCore.pyqtSignal(object) # signal for update progressbar
-    signalData = QtCore.pyqtSignal(object) # signal emited when receive image*
+    signalData = QtCore.pyqtSignal(object, float) # signal emited when receive image*
     signalAcqDone = QtCore.pyqtSignal(object) # signal emited when running cam state change
 
     def __init__(self,cam='choose',confFile='confCamera.ini',**kwds):
@@ -115,6 +119,7 @@ class CAMERA(QWidget):
         self.iconSnap = pathlib.PurePosixPath(self.iconSnap)
         self.nbShot = 1
         self.isConnected = False
+        self.timestamp = None
         self.version = str(__version__)
         print('camera version :',self.version )
         self.kwds = kwds
@@ -160,6 +165,7 @@ class CAMERA(QWidget):
         text = 'widget loading  ' + self.nbcam + ' ...'
         self.updateBar_signal.emit([text,75])
         self.setCamPara()
+        self.event_setup()
         self.updateBar_signal.emit(['end',100])
         self.progressWin.close()
 
@@ -171,7 +177,7 @@ class CAMERA(QWidget):
         self.ccdName = self.conf.value(self.nbcam+"/nameCDD")
         self.cameraType = self.conf.value(self.nbcam+"/camType")
         self.camID = self.conf.value(self.nbcam+"/camId")
-        
+        print(f'Opening cam of type: {self.cameraType}')
         if self.cameraType == "allied" :
             try :
                 import alliedCam
@@ -291,11 +297,11 @@ class CAMERA(QWidget):
             self.cameraType = ""
             self.camID = ""
             self.nbcam = 'camDefault'
+
             
     def openCam(self):
         '''open a camera with different way  
         '''
-        
         if  self.nbcam == None:
             self.isConnected = False
             print('No camera')
@@ -310,6 +316,7 @@ class CAMERA(QWidget):
             except Exception as e:
                 print('openID error:', e)
                 self.isConnected=False
+
         
     def setCamPara(self):
         '''
@@ -402,9 +409,11 @@ class CAMERA(QWidget):
             self.dockControl.setWidget(self.widgetControl)
             # self.dockControl.resize(80,80)
             self.trigg = QComboBox()
-            self.trigg.setMaximumWidth(90)
-            self.trigg.addItem('OFF')
-            self.trigg.addItem('ON')
+            self.trigg.setMaximumWidth(130)
+            self.trigg.addItem('Freerun')
+            self.trigg.addItem('Hardware')
+            
+            self.trigg.addItem('Software')
             self.trigg.setStyleSheet('font :bold 10pt;color: white')
             self.labelTrigger = QLabel('Trig')
             self.labelTrigger.setMaximumWidth(50)
@@ -490,7 +499,7 @@ class CAMERA(QWidget):
             
             if self.light is False :  # light option : not all the option af visu 
                 from visu import SEE
-                self.visualisation = SEE(parent=self,name=self.nbcam,spectro=False,**self.kwds) ## Widget for visualisation and tools  self.confVisu permet d'avoir plusieurs camera et donc plusieurs fichier ini de visualisation
+                self.visualisation = SEE(parent=self,name=self.nbcam, spectro = True, **self.kwds) ## Widget for visualisation and tools  self.confVisu permet d'avoir plusieurs camera et donc plusieurs fichier ini de visualisation
             else:
                 from visu import SEELIGHT
                 self.visualisation = SEELIGHT(parent=self, name=self.nbcam, spectro=False, **self.kwds)
@@ -546,13 +555,18 @@ class CAMERA(QWidget):
         self.hSliderGain.sliderReleased.connect(self.mSliderGain)
         self.trigg.currentIndexChanged.connect(self.trigger)
         self.CAM.newData.connect(self.Display)
+        
         self.CAM.endAcq.connect(self.stopAcq)
         # self.TrigSoft.clicked.connect(self.softTrigger)
         # self.visualisation.signalDisplayed.connect(self.ImageDisplayed) # receive signal of vis when image displayer
        # self.CAM.signalRunning.connect(self.camIsRunning)
+
+    def event_setup(self):
+        if self.softTrigDefined[self.cameraType]:
+            self.visualisation.signalShotEvent.connect(self.CAM.send_soft_trig)
            
     def oneImage(self):
-        #self.nbShot=1
+
         self.acquireOneImage()
 
     def nbShotAction(self):
@@ -570,15 +584,18 @@ class CAMERA(QWidget):
         while time.time()<time_end:
             QApplication.processEvents()  
 
-    def Display(self,data):
+    def Display(self, data, timestamp: float = None):
         '''
         Display data with visualisation module
         '''
         if self.multi is True:
             self.wait(0.1)
-           
+        if timestamp:
+            self.timestamp = timestamp
+            print(f'Timestamp @Camera: {self.timestamp}')
+
         self.data = data
-        self.signalData.emit(self.data)
+        self.signalData.emit(self.data, self.timestamp)
         
         self.isRunning = False # we receive a data
         #print('data received in camera')
@@ -643,6 +660,8 @@ class CAMERA(QWidget):
         
         if self.itrig == 1:
             self.CAM.setTrigger("on")
+        elif self.itrig == 2:
+            self.CAM.setTrigger("soft")
         else :
             self.CAM.setTrigger("off")
                 
@@ -658,6 +677,7 @@ class CAMERA(QWidget):
         self.stopButton.setStyleSheet("QToolButton:!pressed{border-image: url(%s);background-color: transparent ;border-color: gray;}""QToolButton:pressed{image: url(%s);background-color: gray ;border-color: gray}"%(self.iconStop,self.iconStop) )
         self.trigg.setEnabled(False)
         self.CAM.startOneAcq(self.nbShot)
+
         
     def acquireMultiImage(self):    
         ''' 
@@ -747,6 +767,7 @@ if __name__ == "__main__":
     appli = QApplication(sys.argv) 
     appli.setStyleSheet(qdarkstyle.load_stylesheet(qt_api='pyqt6'))
     path = '/home/gautier/Documents/confCamera.ini'
-    e = CAMERA(cam='test',motRSAI=False,aff='right' )#,confpath=path  )
+    e = CAMERA(cam='alliedCam',motRSAI=False,aff='right', 
+               plottables=['Mean energy','Std energy','Charge'])#,confpath=path  )
     e.show()
     sys.exit(appli.exec())   

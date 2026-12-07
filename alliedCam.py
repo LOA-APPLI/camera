@@ -38,7 +38,7 @@ try :
 except ImportError:
     print('error import pyQt6')
     
-import time,sys
+import time
 import numpy as np
 
 try :
@@ -106,7 +106,8 @@ def camAvailable():
     
 class ALLIEDVISION (QWidget):
     
-    newData = QtCore.pyqtSignal(object)
+    newData = QtCore.pyqtSignal(object, float)
+    timestamp = QtCore.pyqtSignal(float)
     endAcq = QtCore.pyqtSignal(bool)
     signalRunning = QtCore.pyqtSignal(bool)
 
@@ -169,6 +170,7 @@ class ALLIEDVISION (QWidget):
             with vmb:
                 self.cam0=vmb.get_camera_by_id(self.camID)
                 self.isConnected = True
+                print(f'Cam defined. IsConnected = {self.isConnected}')
             
         except:# if id number doesn't work we take the first one
             try:
@@ -182,6 +184,7 @@ class ALLIEDVISION (QWidget):
                         #time.sleep(5)
                     #self.cam0=vmb.get_camera_by_id(self.camID)
                     self.isConnected=True
+                    print(f'Cam undefined, opened first camera. IsConnected = {self.isConnected}')
             except:
                     print('not ccd connected')
                     self.isConnected=False
@@ -211,7 +214,7 @@ class ALLIEDVISION (QWidget):
         ## init cam parameter## different command name depend on camera type 
         if self.modelCam == "GT1290":
             self.camLanguage['exposure'] = 'ExposureTimeAbs'
-            self.LineTrigger = 'Line1'#☺str(self.conf.value(self.nbcam+"/LineTrigger")) # line2 for Mako Line 1 for guppy (not tested)
+            self.LineTrigger = 'Line1'#str(self.conf.value(self.nbcam+"/LineTrigger")) # line2 for Mako Line 1 for guppy (not tested)
         if self.modelCam == "Manta":
             self.camLanguage['exposure'] = 'ExposureTimeAbs'
             self.LineTrigger = 'Line1'
@@ -307,24 +310,52 @@ class ALLIEDVISION (QWidget):
     #     self.cam0.feature('TriggerSource').value='Software'
     #     self.cam0.run_feature_command('TriggerSoftware') 
 
-    def setTrigger(self,trig='off'):
-        '''
-            set trigger mode on/off
-        '''
+    # def _setTrigger(self,trig='off'):
+    #     '''
+    #         set trigger mode on/off
+    #     '''
+    #     with vmb:
+    #         with self.cam0:
+    #             if trig == 'on':
+    #                 self.cam0.TriggerMode.set('On')
+    #                 self.cam0.TriggerSource.set(self.LineTrigger)
+    #                 self.itrig = 'on'
+    #             else:
+    #                 # self.cam0.TriggerSource.set('Software')
+    #                 # sofTrig=self.cam0.get_feature_by_name('TriggerSoftware')
+    #                 # sofTrig.run()
+    #                 self.cam0.TriggerMode.set('Off')
+    #                 self.itrig = 'off'
+        
+    #             self.camParameter["trigger"] = self.cam0.TriggerMode.get()
+
+    def setTrigger(self, trig = 'off'):
         with vmb:
             with self.cam0:
                 if trig == 'on':
                     self.cam0.TriggerMode.set('On')
                     self.cam0.TriggerSource.set(self.LineTrigger)
                     self.itrig = 'on'
-                else:
-                    # self.cam0.TriggerSource.set('Software')
-                    # sofTrig=self.cam0.get_feature_by_name('TriggerSoftware')
-                    # sofTrig.run()
+  
+                elif trig == 'soft':
+                    self.cam0.TriggerMode.set('On')
+                    self.cam0.TriggerSource.set('Software')
+                    self.itrig = 'soft'
+
+                else :
                     self.cam0.TriggerMode.set('Off')
                     self.itrig = 'off'
         
                 self.camParameter["trigger"] = self.cam0.TriggerMode.get()
+
+    def send_soft_trig(self, payload)-> None:
+        try: 
+            with vmb:
+                with self.cam0:
+                    self.cam0.TriggerSoftware.run()
+        except Exception as e:
+            print(f'Software trigger failed: exception {e}')
+
         
     def startAcq(self):
         self.camIsRunning = True
@@ -344,7 +375,9 @@ class ALLIEDVISION (QWidget):
             
     def newImageReceived(self,data):
         self.data = data
-        self.newData.emit(self.data)
+        self.newData.emit(self.data, time.time())
+
+        self.timestamp.emit(time.time())
         
     def stateCam(self,state):
         self.camIsRunning = state
@@ -356,7 +389,7 @@ class ALLIEDVISION (QWidget):
             try:
                 with self.cam0:
                         self.cam0.AcquisitionStop.run()
-                        #self.cam0.DeviceReset.run()
+
             except:pass
 
     def endAcquisition(self):
@@ -386,17 +419,19 @@ class ThreadRunAcq(QtCore.QThread):
     @pyqtSlot()
     def run(self):
         self.newStateCam.emit(True)
+        print(f'ThreadRunAcq running')
         with vmb:
             with self.parent.cam0:
                 while self.stopRunAcq is not True :
                     try: 
                         self.newStateCam.emit(True)
-                        frame = self.parent.cam0.get_frame(timeout_ms=10000)#00000000
+                        frame = self.parent.cam0.get_frame(timeout_ms=10000)
                         data = (frame.as_numpy_ndarray())
                         data = data[:,:,0]
                         data = np.rot90(data,3)
-                        #time.sleep(0.01)
+                        time.sleep(0.5)
                         if str(frame.get_status()) == "FrameStatus.Complete" : #np.max(data)>0 or 
+
                             self.newDataRun.emit(data)
                             self.newStateCam.emit(False) #cam is not reading
                     except:
